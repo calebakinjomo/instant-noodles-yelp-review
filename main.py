@@ -42,8 +42,13 @@ def validate(entry):
     """Raise ValueError unless the entry satisfies the gate exactly."""
     if not isinstance(entry, str):
         raise ValueError("entry must be text")
-    if "\n" in entry or "\r" in entry:
+    # Reject every character a reader could mistake for a line break,
+    # not just LF/CR: a stray U+2028 would still render as two lines
+    # in front of the judge even though the gate counts characters.
+    if any(char in entry for char in "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"):
         raise ValueError("entry must be a single line")
+    if entry.startswith("\ufeff"):
+        raise ValueError("entry must not start with a byte-order mark")
     if not entry.strip():
         raise ValueError("entry must not be only whitespace")
     if entry != entry.strip():
@@ -69,20 +74,31 @@ def write_entry(entry, path=OUTPUT_PATH):
     the same bytes either way, which is what makes local simulation a
     faithful rehearsal of the graded runs.
     """
-    try:
-        directory = os.path.dirname(path)
-        if directory:
+    for candidate in (path, LOCAL_FALLBACK):
+        try:
+            directory = os.path.dirname(candidate) or "."
             os.makedirs(directory, exist_ok=True)
-        with open(path, "w", encoding="utf-8", newline="") as handle:
-            handle.write(entry)
-        return path
-    except OSError:
-        directory = os.path.dirname(LOCAL_FALLBACK)
-        if directory:
-            os.makedirs(directory, exist_ok=True)
-        with open(LOCAL_FALLBACK, "w", encoding="utf-8", newline="") as handle:
-            handle.write(entry)
-        return LOCAL_FALLBACK
+            # Write to a sibling temp file and rename over the target,
+            # so the gate can never observe a half-written entry if a
+            # run is interrupted mid-write. The temp name is fixed
+            # (no randomness, no clock), keeping runs deterministic.
+            temporary = candidate + ".tmp"
+            with open(temporary, "wb") as handle:
+                handle.write(entry.encode("utf-8"))
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, candidate)
+            # Read back and compare bytes: a silent short write or a
+            # filesystem that mangled the stars fails loudly here,
+            # in this run, instead of at the sealed gate.
+            with open(candidate, "rb") as handle:
+                if handle.read() != entry.encode("utf-8"):
+                    raise OSError("written entry does not match validated text")
+            return candidate
+        except OSError:
+            if candidate == LOCAL_FALLBACK:
+                raise
+            continue
 
 
 def main():
