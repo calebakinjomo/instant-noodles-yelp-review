@@ -26,9 +26,12 @@ because instant noodles are ready in three minutes.
 `main.py` is a small, dependency-free Python program. It holds the
 entry as a constant, validates it against the gate's contract (UTF-8,
 a single line, 1 to 199 characters, not only whitespace), and writes it
-to `/output/entry.txt`. The output is deterministic, so the grader's
-two sandbox runs produce byte-identical files. On a machine where
-`/output` is not writable, the program falls back to writing
+to `/output/entry.txt`. The write is atomic (a sibling temp file,
+fsynced and renamed over the target) and read back byte-for-byte
+before the program reports success, so the gate can never observe a
+half-written or mangled entry. The output is deterministic, so the
+grader's two sandbox runs produce byte-identical files. On a machine
+where `/output` is not writable, the program falls back to writing
 `output/entry.txt` in the current directory, with the same bytes.
 
 ## Run it
@@ -48,12 +51,18 @@ python3 -P -s main.py
 ## Verify it
 
 Run the program twice and compare the outputs; they must be
-byte-identical, a single line, and at most 199 characters:
+byte-identical, a single line, and at most 199 characters. The
+program prints the path it wrote (`/output/entry.txt` where that
+directory is writable, as in the grader's sandbox and on many
+developer machines; otherwise the local `output/entry.txt`
+fallback), so resolve whichever one exists instead of assuming:
 
 ```sh
-python3 -P -s main.py && cp output/entry.txt /tmp/first.txt
-python3 -P -s main.py && cmp /tmp/first.txt output/entry.txt
-python3 -c "import pathlib; t = pathlib.Path('output/entry.txt').read_text(encoding='utf-8'); print(len(t), 'characters')"
+python3 -P -s main.py
+ENTRY=/output/entry.txt; [ -f "$ENTRY" ] || ENTRY=output/entry.txt
+cp "$ENTRY" /tmp/first.txt
+python3 -P -s main.py && cmp /tmp/first.txt "$ENTRY"
+python3 -c "import pathlib,sys; t=pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'); print(len(t),'characters,',t.count(chr(10)),'newlines')" "$ENTRY"
 ```
 
 ## Layout
